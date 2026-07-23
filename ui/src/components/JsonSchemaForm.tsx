@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -7,7 +7,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { isUuidLike, type EnvSecretRefBinding } from "@paperclipai/shared";
+import { isUuidLike } from "@paperclipai/shared";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -47,7 +47,6 @@ export interface JsonSchemaNode {
   description?: string;
   default?: unknown;
   enum?: unknown[];
-  examples?: unknown[];
   const?: unknown;
   format?: string;
 
@@ -107,8 +106,6 @@ export interface JsonSchemaFormProps {
   disabled?: boolean;
   /** Additional CSS class for the root container. */
   className?: string;
-  /** Label for the disclosure that hides advanced fields. Defaults to "Advanced options". */
-  advancedLabel?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -125,6 +122,25 @@ export function resolveType(schema: JsonSchemaNode): string {
     return schema.type.find((t) => t !== "null") ?? "string";
   }
   return schema.type ?? "string";
+}
+
+const SENSITIVE_FIELD_PATTERN =
+  /(?:api[\s_-]*key|api[\s_-]*token|client[\s_-]*secret|connection[\s_-]*url|database[\s_-]*url|private[\s_-]*key|refresh[\s_-]*token|access[\s_-]*token|bearer[\s_-]*token|secret|token|password|postgres)/i;
+
+export function isSensitiveSchemaField(fieldKey: string, schema: JsonSchemaNode): boolean {
+  if (schema.format === "secret-ref" || schema.writeOnly === true) return true;
+
+  const haystack = [fieldKey, schema.title, schema.description]
+    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+    .join(" ");
+  if (!SENSITIVE_FIELD_PATTERN.test(haystack)) return false;
+
+  // Avoid masking ordinary public URLs unless the field also looks credential-like.
+  if (/\burl\b/i.test(fieldKey) && !/(api|token|secret|password|database|postgres|private|refresh|access|connection)/i.test(haystack)) {
+    return false;
+  }
+
+  return true;
 }
 
 /** Human-readable label from schema title or property key. */
@@ -158,7 +174,7 @@ export function getDefaultForSchema(schema: JsonSchemaNode): unknown {
     case "boolean":
       return false;
     case "enum":
-      return undefined;
+      return schema.enum?.[0] ?? "";
     case "array":
       return [];
     case "object": {
@@ -190,13 +206,6 @@ export function validateField(
 
   // Skip further validation if empty and not required
   if (value === undefined || value === null || value === "") return null;
-
-  if (type === "secret-ref" && isSecretRefBinding(value)) {
-    return null;
-  }
-  if (type === "secret-ref" && typeof value === "object") {
-    return "Invalid secret reference";
-  }
 
   if (type === "string" || type === "secret-ref") {
     const str = String(value);
@@ -341,6 +350,7 @@ export function getDefaultValues(schema: JsonSchemaNode): Record<string, unknown
 // ---------------------------------------------------------------------------
 
 interface FieldWrapperProps {
+  htmlFor?: string;
   label: string;
   description?: string;
   required?: boolean;
@@ -353,6 +363,7 @@ interface FieldWrapperProps {
  * Common wrapper for form fields that handles labels, descriptions, and error messages.
  */
 const FieldWrapper = React.memo(({
+  htmlFor,
   label,
   description,
   required,
@@ -364,7 +375,7 @@ const FieldWrapper = React.memo(({
     <div className={cn("space-y-2", disabled && "opacity-60")}>
       <div className="flex items-center justify-between">
         {label && (
-          <Label className="text-sm font-medium">
+          <Label htmlFor={htmlFor} className="text-sm font-medium">
             {label}
             {required && <span className="ml-1 text-destructive">*</span>}
           </Label>
@@ -372,12 +383,12 @@ const FieldWrapper = React.memo(({
       </div>
       {children}
       {description && (
-        <p className="text-xs text-muted-foreground leading-relaxed">
+        <p className="text-[12px] text-muted-foreground leading-relaxed">
           {description}
         </p>
       )}
       {error && (
-        <p className="text-xs font-medium text-destructive">{error}</p>
+        <p className="text-[12px] font-medium text-destructive">{error}</p>
       )}
     </div>
   );
@@ -395,6 +406,7 @@ interface FormFieldProps {
   isRequired?: boolean;
   errors: Record<string, string>; // needed for recursion
   path: string; // needed for recursion error filtering
+  fieldKey?: string;
 }
 
 /**
@@ -449,26 +461,10 @@ const BooleanField = React.memo(({
 BooleanField.displayName = "BooleanField";
 
 /**
- * Sentinel value for the "not configured" row of an optional enum select.
- * Radix `Select` forbids an empty-string item value, so we map the unset state
- * onto this sentinel and translate it back to `undefined` on change.
- */
-const ENUM_UNSET_VALUE = "__paperclip_unset__";
-
-function isSecretRefBinding(value: unknown): value is EnvSecretRefBinding {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    (value as { type?: unknown }).type === "secret_ref" &&
-    typeof (value as { secretId?: unknown }).secretId === "string"
-  );
-}
-
-/**
  * Specialized field for enum (select) values.
  */
 const EnumField = React.memo(({
+  id,
   value,
   onChange,
   disabled,
@@ -478,6 +474,7 @@ const EnumField = React.memo(({
   error,
   options,
 }: {
+  id: string;
   value: unknown;
   onChange: (val: unknown) => void;
   disabled: boolean;
@@ -486,63 +483,33 @@ const EnumField = React.memo(({
   description?: string;
   error?: string;
   options: unknown[];
-}) => {
-  // Optional enums get a leading blank row so the user can express "not
-  // configured"; it is also the selected row when no value is set.
-  const showUnsetOption = !isRequired;
-  // When every option is numeric, coerce the selected string back to a number
-  // so the payload keeps the schema's integer/number type — a stringified "2"
-  // would otherwise fail server-side integer validation.
-  const numericOptions =
-    options.length > 0 && options.every((option) => typeof option === "number");
-
-  const isUnset = value === undefined || value === null || value === "";
-  const selectValue = isUnset
-    ? showUnsetOption
-      ? ENUM_UNSET_VALUE
-      : ""
-    : String(value);
-
-  const handleChange = (next: string) => {
-    if (next === ENUM_UNSET_VALUE) {
-      onChange(undefined);
-      return;
-    }
-    onChange(numericOptions ? Number(next) : next);
-  };
-
-  return (
-    <FieldWrapper
-      label={label}
-      description={description}
-      required={isRequired}
-      error={error}
+}) => (
+  <FieldWrapper
+    htmlFor={id}
+    label={label}
+    description={description}
+    required={isRequired}
+    error={error}
+    disabled={disabled}
+  >
+    <Select
+      value={String(value ?? "")}
+      onValueChange={onChange}
       disabled={disabled}
     >
-      <Select
-        value={selectValue}
-        onValueChange={handleChange}
-        disabled={disabled}
-      >
-        <SelectTrigger className="w-full">
-          <SelectValue placeholder="Select an option" />
-        </SelectTrigger>
-        <SelectContent>
-          {showUnsetOption && (
-            <SelectItem value={ENUM_UNSET_VALUE} textValue="None">
-              <span className="text-muted-foreground">None</span>
-            </SelectItem>
-          )}
-          {options.map((option) => (
-            <SelectItem key={String(option)} value={String(option)}>
-              {String(option)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </FieldWrapper>
-  );
-});
+      <SelectTrigger id={id} className="w-full">
+        <SelectValue placeholder="Select an option" />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((option) => (
+          <SelectItem key={String(option)} value={String(option)}>
+            {String(option)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  </FieldWrapper>
+));
 
 EnumField.displayName = "EnumField";
 
@@ -553,6 +520,8 @@ EnumField.displayName = "EnumField";
  * converts to a stored secret on save.
  */
 const SecretField = React.memo(({
+  id,
+  allowSecretBinding,
   value,
   onChange,
   disabled,
@@ -563,6 +532,8 @@ const SecretField = React.memo(({
   defaultValue,
   maxLength,
 }: {
+  id: string;
+  allowSecretBinding: boolean;
   value: unknown;
   onChange: (val: unknown) => void;
   disabled: boolean;
@@ -576,11 +547,9 @@ const SecretField = React.memo(({
   const [isVisible, setIsVisible] = useState(false);
   const isTextArea = maxLength != null && maxLength > TEXTAREA_THRESHOLD;
 
-  const secretRefValue = isSecretRefBinding(value) ? value : null;
   const stringValue = typeof value === "string" ? value : "";
   const trimmed = stringValue.trim();
-  const legacySecretId = trimmed.length > 0 && isUuidLike(trimmed) ? trimmed : null;
-  const isBoundToSecret = secretRefValue !== null || legacySecretId !== null;
+  const isBoundToSecret = allowSecretBinding && trimmed.length > 0 && isUuidLike(trimmed);
   const hasRawValue = stringValue.length > 0 && !isBoundToSecret;
 
   const [showRawInput, setShowRawInput] = useState(hasRawValue);
@@ -593,20 +562,14 @@ const SecretField = React.memo(({
     if (hasRawValue) setShowRawInput(true);
   }, [hasRawValue]);
 
-  const bindingValue: SecretBindingValue | null = secretRefValue
-    ? { secretId: secretRefValue.secretId, version: secretRefValue.version }
-    : legacySecretId
-      ? { secretId: legacySecretId }
-      : null;
+  const bindingValue: SecretBindingValue | null = isBoundToSecret
+    ? { secretId: trimmed }
+    : null;
 
   const handlePickerChange = useCallback(
     (next: SecretBindingValue | null) => {
       if (next) {
-        onChange({
-          type: "secret_ref",
-          secretId: next.secretId,
-          version: next.version ?? "latest",
-        });
+        onChange(next.secretId);
         setShowRawInput(false);
         setIsVisible(false);
       } else {
@@ -620,15 +583,23 @@ const SecretField = React.memo(({
     <div className="relative">
       {isVisible ? (
         <Textarea
+          id={id}
+          autoComplete="new-password"
+          autoCapitalize="none"
+          spellCheck={false}
           value={stringValue}
           onChange={(e) => onChange(e.target.value)}
           placeholder={String(defaultValue ?? "")}
           disabled={disabled}
-          className="min-h-(--sz-140px) pr-10 font-mono text-xs"
+          className="min-h-[140px] pr-10 font-mono text-xs"
           aria-invalid={!!error}
         />
       ) : (
         <Textarea
+          id={id}
+          autoComplete="new-password"
+          autoCapitalize="none"
+          spellCheck={false}
           // Render a placeholder summary instead of the secret content while
           // hidden. This avoids exposing multi-line secrets (e.g. SSH
           // private keys) on screen-shares; clicking the eye toggle reveals
@@ -641,7 +612,7 @@ const SecretField = React.memo(({
           readOnly
           placeholder={String(defaultValue ?? "")}
           disabled={disabled}
-          className="min-h-(--sz-140px) pr-10 font-mono text-xs italic text-muted-foreground"
+          className="min-h-[140px] pr-10 font-mono text-xs italic text-muted-foreground"
           aria-invalid={!!error}
         />
       )}
@@ -666,7 +637,11 @@ const SecretField = React.memo(({
   ) : (
     <div className="relative">
       <Input
+        id={id}
         type={isVisible ? "text" : "password"}
+        autoComplete="new-password"
+        autoCapitalize="none"
+        spellCheck={false}
         value={stringValue}
         onChange={(e) => onChange(e.target.value)}
         placeholder={String(defaultValue ?? "")}
@@ -696,33 +671,41 @@ const SecretField = React.memo(({
 
   return (
     <FieldWrapper
+      htmlFor={id}
       label={label}
       description={
         description ||
-        "Pick an existing company secret, or paste a raw value (Paperclip will store it as a secret on save)."
+        (allowSecretBinding
+          ? "Pick an existing company secret, or paste a raw value (Paperclip will store it as a secret on save)."
+          : "Sensitive value. It remains masked unless you explicitly reveal it.")
       }
       required={isRequired}
       error={error}
       disabled={disabled}
     >
       <div className="space-y-2">
-        <SecretBindingPicker
-          value={bindingValue}
-          onChange={handlePickerChange}
-          label=""
-          placeholder="Select an existing secret"
-          allowVersionSelector={false}
-          emptyHint="No active secrets yet. Create one or paste a raw value below."
-          disabled={disabled}
-        />
-        {!isBoundToSecret ? (
+        {allowSecretBinding ? (
+          <SecretBindingPicker
+            value={bindingValue}
+            onChange={handlePickerChange}
+            label=""
+            placeholder="Select an existing secret"
+            allowVersionSelector={false}
+            emptyHint="No active secrets yet. Create one or paste a raw value below."
+            disabled={disabled}
+          />
+        ) : null}
+        {!allowSecretBinding || !isBoundToSecret ? (
+          !allowSecretBinding ? (
+            rawInput
+          ) :
           showRawInput ? (
             <div className="space-y-1">
               {rawInput}
               {!hasRawValue ? (
                 <button
                   type="button"
-                  className="text-(length:--text-micro) text-muted-foreground hover:text-foreground"
+                  className="text-[11px] text-muted-foreground hover:text-foreground"
                   onClick={() => {
                     setShowRawInput(false);
                     setIsVisible(false);
@@ -736,7 +719,7 @@ const SecretField = React.memo(({
           ) : (
             <button
               type="button"
-              className="text-(length:--text-micro) text-muted-foreground hover:text-foreground"
+              className="text-[11px] text-muted-foreground hover:text-foreground"
               onClick={() => setShowRawInput(true)}
               disabled={disabled}
             >
@@ -765,9 +748,6 @@ const NumberField = React.memo(({
   error,
   defaultValue,
   type,
-  minimum,
-  maximum,
-  suggestions,
 }: {
   id: string;
   value: unknown;
@@ -779,47 +759,30 @@ const NumberField = React.memo(({
   error?: string;
   defaultValue?: unknown;
   type: "number" | "integer";
-  minimum?: number;
-  maximum?: number;
-  suggestions?: unknown[];
-}) => {
-  const hasSuggestions = Array.isArray(suggestions) && suggestions.length > 0;
-  // Sanitize the path-based id so it is a valid CSS/HTML identifier (paths can contain "/").
-  const listId = hasSuggestions ? `${id.replace(/[^a-zA-Z0-9_-]/g, "-")}-suggestions` : undefined;
-  return (
-    <FieldWrapper
-      label={label}
-      description={description}
-      required={isRequired}
-      error={error}
+}) => (
+  <FieldWrapper
+    htmlFor={id}
+    label={label}
+    description={description}
+    required={isRequired}
+    error={error}
+    disabled={disabled}
+  >
+    <Input
+      id={id}
+      type="number"
+      step={type === "integer" ? "1" : "any"}
+      value={value !== undefined ? String(value) : ""}
+      onChange={(e) => {
+        const val = e.target.value;
+        onChange(val === "" ? undefined : Number(val));
+      }}
+      placeholder={String(defaultValue ?? "")}
       disabled={disabled}
-    >
-      <Input
-        type="number"
-        step={type === "integer" ? "1" : "any"}
-        min={minimum}
-        max={maximum}
-        list={listId}
-        value={value !== undefined ? String(value) : ""}
-        onChange={(e) => {
-          const val = e.target.value;
-          const trimmed = val.trim();
-          onChange(trimmed === "" ? undefined : Number(trimmed));
-        }}
-        placeholder={String(defaultValue ?? "")}
-        disabled={disabled}
-        aria-invalid={!!error}
-      />
-      {listId ? (
-        <datalist id={listId}>
-          {suggestions!.map((suggestion) => (
-            <option key={String(suggestion)} value={String(suggestion)} />
-          ))}
-        </datalist>
-      ) : null}
-    </FieldWrapper>
-  );
-});
+      aria-invalid={!!error}
+    />
+  </FieldWrapper>
+));
 
 NumberField.displayName = "NumberField";
 
@@ -827,6 +790,7 @@ NumberField.displayName = "NumberField";
  * Specialized field for string values, rendering either an Input or Textarea based on length or format.
  */
 const StringField = React.memo(({
+  id,
   value,
   onChange,
   disabled,
@@ -838,6 +802,7 @@ const StringField = React.memo(({
   format,
   maxLength,
 }: {
+  id: string;
   value: unknown;
   onChange: (val: unknown) => void;
   disabled: boolean;
@@ -852,6 +817,7 @@ const StringField = React.memo(({
   const isTextArea = format === "textarea" || (maxLength && maxLength > TEXTAREA_THRESHOLD);
   return (
     <FieldWrapper
+      htmlFor={id}
       label={label}
       description={description}
       required={isRequired}
@@ -860,15 +826,17 @@ const StringField = React.memo(({
     >
       {isTextArea ? (
         <Textarea
+          id={id}
           value={String(value ?? "")}
           onChange={(e) => onChange(e.target.value)}
           placeholder={String(defaultValue ?? "")}
           disabled={disabled}
-          className="min-h-(--sz-100px)"
+          className="min-h-[100px]"
           aria-invalid={!!error}
         />
       ) : (
         <Input
+          id={id}
           type="text"
           value={String(value ?? "")}
           onChange={(e) => onChange(e.target.value)}
@@ -1082,15 +1050,18 @@ const FormField = React.memo(({
   isRequired,
   errors,
   path,
+  fieldKey,
 }: FormFieldProps) => {
+  const controlId = useId();
   const type = resolveType(propSchema);
   const isReadOnly = disabled || propSchema.readOnly === true;
+  const isSensitive = type === "string" && isSensitiveSchemaField(fieldKey ?? path, propSchema);
 
   switch (type) {
     case "boolean":
       return (
         <BooleanField
-          id={path}
+          id={controlId}
           value={value}
           onChange={onChange}
           disabled={isReadOnly}
@@ -1104,6 +1075,7 @@ const FormField = React.memo(({
     case "enum":
       return (
         <EnumField
+          id={controlId}
           value={value}
           onChange={onChange}
           disabled={isReadOnly}
@@ -1118,6 +1090,8 @@ const FormField = React.memo(({
     case "secret-ref":
       return (
         <SecretField
+          id={controlId}
+          allowSecretBinding
           value={value}
           onChange={onChange}
           disabled={isReadOnly}
@@ -1134,7 +1108,7 @@ const FormField = React.memo(({
     case "integer":
       return (
         <NumberField
-          id={path}
+          id={controlId}
           value={value}
           onChange={onChange}
           disabled={isReadOnly}
@@ -1144,9 +1118,6 @@ const FormField = React.memo(({
           error={error}
           defaultValue={propSchema.default}
           type={type as "number" | "integer"}
-          minimum={typeof propSchema.minimum === "number" ? propSchema.minimum : undefined}
-          maximum={typeof propSchema.maximum === "number" ? propSchema.maximum : undefined}
-          suggestions={Array.isArray(propSchema.examples) ? propSchema.examples : undefined}
         />
       );
 
@@ -1178,8 +1149,26 @@ const FormField = React.memo(({
       );
 
     default: // string
+      if (isSensitive) {
+        return (
+          <SecretField
+            id={controlId}
+            allowSecretBinding={false}
+            value={value}
+            onChange={onChange}
+            disabled={isReadOnly}
+            label={label}
+            isRequired={isRequired}
+            description={propSchema.description}
+            error={error}
+            defaultValue={propSchema.default}
+            maxLength={typeof propSchema.maxLength === "number" ? propSchema.maxLength : undefined}
+          />
+        );
+      }
       return (
         <StringField
+          id={controlId}
           value={value}
           onChange={onChange}
           disabled={isReadOnly}
@@ -1213,7 +1202,6 @@ export function JsonSchemaForm({
   errors = {},
   disabled,
   className,
-  advancedLabel = "Advanced options",
 }: JsonSchemaFormProps) {
   const type = resolveType(schema);
 
@@ -1343,6 +1331,7 @@ export function JsonSchemaForm({
         isRequired={isRequired}
         errors={errors}
         path={path}
+        fieldKey={key}
       />
     );
   };
@@ -1359,7 +1348,7 @@ export function JsonSchemaForm({
             onClick={() => setIsAdvancedOpen((open) => !open)}
             aria-expanded={isAdvancedOpen}
           >
-            <span className="text-sm font-medium">{advancedLabel}</span>
+            <span className="text-sm font-medium">Advanced options</span>
             {isAdvancedOpen ? (
               <ChevronDown className="h-4 w-4 text-muted-foreground" />
             ) : (

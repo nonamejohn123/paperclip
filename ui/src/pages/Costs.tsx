@@ -9,7 +9,7 @@ import type {
   FinanceEvent,
   QuotaWindow,
 } from "@paperclipai/shared";
-import { ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronRight, Coins, DollarSign, ReceiptText } from "lucide-react";
+import { AlertTriangle, ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronRight, Coins, DollarSign, ReceiptText } from "lucide-react";
 import { budgetsApi } from "../api/budgets";
 import { costsApi } from "../api/costs";
 import { BillerSpendCard } from "../components/BillerSpendCard";
@@ -28,7 +28,7 @@ import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useCompany } from "../context/CompanyContext";
 import { useDateRange, PRESET_KEYS, PRESET_LABELS } from "../hooks/useDateRange";
 import { queryKeys } from "../lib/queryKeys";
-import { billingTypeDisplayName, cn, formatCents, formatTokens, providerDisplayName } from "../lib/utils";
+import { billingTypeDisplayName, cn, formatCents, formatTokenBreakdown, formatTokens, providerDisplayName } from "../lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -80,18 +80,18 @@ function MetricTile({
   icon: ComponentType<{ className?: string }>;
 }) {
   return (
-    <Card className="block p-4">
+    <div className="border border-border p-4">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-(length:--text-micro) uppercase tracking-(--tracking-eyebrow) text-muted-foreground">{label}</div>
+          <div className="text-[11px] uppercase tracking-[0.16em] text-muted-foreground">{label}</div>
           <div className="mt-2 text-2xl font-semibold tabular-nums">{value}</div>
           <div className="mt-1 text-xs leading-5 text-muted-foreground">{subtitle}</div>
         </div>
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center border border-border">
           <Icon className="h-4 w-4 text-muted-foreground" />
         </div>
       </div>
-    </Card>
+    </div>
   );
 }
 
@@ -232,13 +232,14 @@ export function Costs() {
   const { data: spendData, isLoading: spendLoading, error: spendError } = useQuery({
     queryKey: queryKeys.costs(companyId, from || undefined, to || undefined),
     queryFn: async () => {
-      const [summary, byAgent, byProject, byAgentModel] = await Promise.all([
+      const [summary, byAgent, byProject, byAgentModel, byProvider] = await Promise.all([
         costsApi.summary(companyId, from || undefined, to || undefined),
         costsApi.byAgent(companyId, from || undefined, to || undefined),
         costsApi.byProject(companyId, from || undefined, to || undefined),
         costsApi.byAgentModel(companyId, from || undefined, to || undefined),
+        costsApi.byProvider(companyId, from || undefined, to || undefined),
       ]);
-      return { summary, byAgent, byProject, byAgentModel };
+      return { summary, byAgent, byProject, byAgentModel, byProvider };
     },
     enabled: !!selectedCompanyId && customReady,
   });
@@ -513,11 +514,14 @@ export function Costs() {
     ];
   }, [byBiller]);
 
-  const inferenceTokenTotal =
-    (spendData?.byAgent ?? []).reduce(
-      (sum, row) => sum + row.inputTokens + row.cachedInputTokens + row.outputTokens,
-      0,
-    );
+  const unpricedTokenTotal = (spendData?.byProvider ?? []).reduce((sum, row) => {
+    const tokens = row.inputTokens + row.cachedInputTokens + row.outputTokens;
+    return tokens > 0 && row.costCents === 0 && row.billingType === "unknown" ? sum + tokens : sum;
+  }, 0);
+  const meteredTokenTotal = (spendData?.byProvider ?? []).reduce((sum, row) => {
+    const tokens = row.inputTokens + row.cachedInputTokens + row.outputTokens;
+    return row.billingType === "metered_api" ? sum + tokens : sum;
+  }, 0);
 
   const topFinanceEvents = (financeData?.events ?? []) as FinanceEvent[];
   const budgetPolicies = budgetData?.policies ?? [];
@@ -554,7 +558,6 @@ export function Costs() {
                   variant={preset === key ? "secondary" : "ghost"}
                   size="sm"
                   onClick={() => setPreset(key)}
-                  aria-pressed={preset === key}
                 >
                   {PRESET_LABELS[key]}
                 </Button>
@@ -584,7 +587,7 @@ export function Costs() {
             <MetricTile
               label="Inference spend"
               value={formatCents(spendData?.summary.spendCents ?? 0)}
-              subtitle={`${formatTokens(inferenceTokenTotal)} tokens across request-scoped events`}
+              subtitle={`${formatTokens(meteredTokenTotal)} metered tokens · subscription usage tracked separately`}
               icon={DollarSign}
             />
             <MetricTile
@@ -616,6 +619,24 @@ export function Costs() {
               icon={ArrowUpRight}
             />
           </div>
+
+          {unpricedTokenTotal > 0 ? (
+            <div className="flex flex-col gap-3 border border-amber-500/40 bg-amber-500/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 items-start gap-3">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <div>
+                  <div className="text-sm font-medium">Some usage is unpriced</div>
+                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                    {formatTokens(unpricedTokenTotal)} legacy reported tokens lack billing metadata and are excluded from priced usage.
+                    New metered runs are priced; these older token counts cannot be verified or reconstructed safely.
+                  </p>
+                </div>
+              </div>
+              <Button variant="outline" size="sm" className="shrink-0 self-start sm:self-auto" onClick={() => setMainTab("providers")}>
+                Review providers
+              </Button>
+            </div>
+          ) : null}
       </div>
 
       <Tabs value={mainTab} onValueChange={(value) => setMainTab(value as typeof mainTab)}>
@@ -655,7 +676,7 @@ export function Costs() {
                 </div>
               ) : null}
 
-              <div className="grid gap-4 xl:grid-cols-(--gtc-31)">
+              <div className="grid gap-4 xl:grid-cols-[1.3fr,1fr]">
                 <Card>
                   <CardHeader className="px-5 pt-5 pb-2">
                     <CardTitle className="text-base">Inference ledger</CardTitle>
@@ -676,9 +697,9 @@ export function Costs() {
                         </div>
                       </div>
                       <div className="border border-border px-4 py-3 text-right">
-                        <div className="text-(length:--text-micro) uppercase tracking-(--tracking-eyebrow) text-muted-foreground">usage</div>
+                        <div className="text-[11px] uppercase tracking-[0.14em] text-muted-foreground">metered usage</div>
                         <div className="mt-1 text-lg font-medium tabular-nums">
-                          {formatTokens(inferenceTokenTotal)}
+                          {formatTokens(meteredTokenTotal)}
                         </div>
                       </div>
                     </div>
@@ -687,12 +708,12 @@ export function Costs() {
                         <div className="h-2 overflow-hidden bg-muted">
                           <div
                             className={cn(
-                              "h-full transition-(--tp-width-background-color) duration-150",
+                              "h-full transition-[width,background-color] duration-150",
                               spendData.summary.utilizationPercent > 90
-                                ? "bg-(--status-task-blocked)"
+                                ? "bg-red-400"
                                 : spendData.summary.utilizationPercent > 70
-                                  ? "bg-(--status-task-todo)"
-                                  : "bg-(--status-task-done)",
+                                  ? "bg-yellow-400"
+                                  : "bg-emerald-400",
                             )}
                             style={{ width: `${Math.min(100, spendData.summary.utilizationPercent)}%` }}
                           />
@@ -714,7 +735,7 @@ export function Costs() {
                 />
               </div>
 
-              <div className="grid gap-4 xl:grid-cols-(--gtc-32)">
+              <div className="grid gap-4 xl:grid-cols-[1.25fr,0.95fr]">
                 <Card>
                   <CardHeader className="px-5 pt-5 pb-2">
                     <CardTitle className="text-base">By agent</CardTitle>
@@ -787,7 +808,7 @@ export function Costs() {
                                           <span className="ml-1 font-normal text-muted-foreground">({sharePct}%)</span>
                                         </div>
                                         <div className="text-muted-foreground">
-                                          {formatTokens(modelRow.inputTokens + modelRow.cachedInputTokens + modelRow.outputTokens)} tok
+                                          {formatTokenBreakdown(modelRow.inputTokens, modelRow.cachedInputTokens, modelRow.outputTokens)}
                                         </div>
                                       </div>
                                     </div>
@@ -839,7 +860,7 @@ export function Costs() {
             <p className="text-sm text-destructive">{(budgetError as Error).message}</p>
           ) : (
             <>
-              <Card className="border-border/70 bg-(image:--gradient-extract-2)">
+              <Card className="border-border/70 bg-[linear-gradient(180deg,rgba(255,255,255,0.05),rgba(255,255,255,0.02))]">
                 <CardHeader className="px-5 pt-5 pb-3">
                   <CardTitle className="text-base">Budget control plane</CardTitle>
                   <CardDescription>
@@ -1074,7 +1095,7 @@ export function Costs() {
                 eventCount={financeData?.summary.eventCount ?? 0}
               />
 
-              <div className="grid gap-4 xl:grid-cols-(--gtc-33)">
+              <div className="grid gap-4 xl:grid-cols-[1.2fr,0.95fr]">
                 <div className="space-y-4">
                   <Card>
                     <CardHeader className="px-5 pt-5 pb-2">

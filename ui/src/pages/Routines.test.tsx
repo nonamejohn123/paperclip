@@ -4,9 +4,9 @@ import type { AnchorHTMLAttributes, ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { FolderListResult, Issue, RoutineListItem } from "@paperclipai/shared";
+import type { Issue, RoutineListItem } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Routines, buildRoutineGroups, buildRoutineSections, sortRoutines } from "./Routines";
+import { Routines, buildRoutineGroups, routineScheduleSummary, sortRoutines } from "./Routines";
 
 let currentSearch = "";
 
@@ -20,7 +20,6 @@ async function act(callback: () => void | Promise<void>) {
 
 const navigateMock = vi.fn();
 const routinesListMock = vi.fn<(companyId: string) => Promise<RoutineListItem[]>>();
-const foldersListMock = vi.fn<(companyId: string, kind: string) => Promise<FolderListResult>>();
 const issuesListMock = vi.fn<(companyId: string, filters?: Record<string, unknown>) => Promise<Issue[]>>();
 const markdownEditorRenderMock = vi.fn((props: { mentions?: Array<{ id: string; name: string }> }) => props);
 const issuesListRenderMock = vi.fn(({ issues }: { issues: Issue[] }) => (
@@ -56,16 +55,6 @@ vi.mock("../api/routines", () => ({
     create: vi.fn(),
     update: vi.fn(),
     run: vi.fn(),
-  },
-}));
-
-vi.mock("../api/folders", () => ({
-  foldersApi: {
-    list: (companyId: string, kind: string) => foldersListMock(companyId, kind),
-    create: vi.fn(),
-    update: vi.fn(),
-    delete: vi.fn(),
-    moveItem: vi.fn(),
   },
 }));
 
@@ -264,7 +253,6 @@ function createRoutine(overrides: Partial<RoutineListItem>): RoutineListItem {
     projectId: "project-1",
     goalId: null,
     parentIssueId: null,
-    responsibleUserId: null,
     title: "Routine title",
     description: null,
     assigneeAgentId: "agent-1",
@@ -286,7 +274,6 @@ function createRoutine(overrides: Partial<RoutineListItem>): RoutineListItem {
     triggers: [],
     lastRun: null,
     activeIssue: null,
-    folderId: null,
     ...overrides,
   };
 }
@@ -306,7 +293,6 @@ function createIssue(overrides: Partial<Issue> = {}): Issue {
     priority: "medium",
     assigneeAgentId: "agent-1",
     assigneeUserId: null,
-    responsibleUserId: null,
     createdByAgentId: null,
     createdByUserId: null,
     issueNumber: 1000,
@@ -355,13 +341,6 @@ describe("Routines page", () => {
     currentSearch = "";
     navigateMock.mockReset();
     routinesListMock.mockReset();
-    foldersListMock.mockReset();
-    foldersListMock.mockResolvedValue({
-      kind: "routine",
-      folders: [],
-      allCount: 0,
-      unfiledCount: 0,
-    });
     issuesListMock.mockReset();
     markdownEditorRenderMock.mockClear();
     issuesListRenderMock.mockClear();
@@ -393,44 +372,6 @@ describe("Routines page", () => {
     expect(groups.map((group) => group.label)).toEqual(["Project Alpha", "Project Beta"]);
     expect(groups[0]?.items.map((item) => item.title)).toEqual(["Morning sync"]);
     expect(groups[1]?.items.map((item) => item.title)).toEqual(["Weekly digest"]);
-  });
-
-  it("keeps built-in routines in their own section after configured groups", () => {
-    const groups = buildRoutineSections(
-      [
-        createRoutine({
-          id: "routine-1",
-          title: "Reflection review",
-          projectId: "project-1",
-          originKind: "built_in_agent_bundle",
-          originId: "reflection-coach:recent-agent-reflection",
-        }),
-        createRoutine({ id: "routine-2", title: "Morning sync", projectId: "project-1" }),
-      ],
-      "project",
-      new Map([["project-1", { name: "Project Alpha" }]]),
-      new Map([["agent-1", { name: "Agent One" }]]),
-    );
-
-    expect(groups.map((group) => group.label)).toEqual(["Project Alpha", "Built-in routines"]);
-    expect(groups[0]?.items.map((item) => item.title)).toEqual(["Morning sync"]);
-    expect(groups[1]?.items.map((item) => item.title)).toEqual(["Reflection review"]);
-  });
-
-  it("uses a flat group when Folder grouping is active", () => {
-    const routines = [
-      createRoutine({ id: "routine-1", title: "Morning sync", projectId: "project-1" }),
-      createRoutine({ id: "routine-2", title: "Weekly digest", projectId: "project-2" }),
-    ];
-
-    const groups = buildRoutineGroups(
-      routines,
-      "folder",
-      new Map(),
-      new Map(),
-    );
-
-    expect(groups).toEqual([{ key: "__all", label: null, items: routines }]);
   });
 
   it("sorts routines by selected field and direction without mutating the source list", () => {
@@ -485,6 +426,40 @@ describe("Routines page", () => {
     expect(routines.map((routine) => routine.id)).toEqual(["routine-1", "routine-2"]);
   });
 
+  it("summarizes the earliest enabled schedule with timezone and cron", () => {
+    const routine = createRoutine({
+      triggers: [
+        {
+          id: "trigger-later",
+          kind: "schedule",
+          label: null,
+          enabled: true,
+          cronExpression: "0 9 * * *",
+          timezone: "Europe/Zurich",
+          nextRunAt: new Date("2026-04-04T07:00:00.000Z"),
+          lastFiredAt: null,
+          lastResult: null,
+        },
+        {
+          id: "trigger-earlier",
+          kind: "schedule",
+          label: null,
+          enabled: true,
+          cronExpression: "30 5 * * *",
+          timezone: "Europe/Zurich",
+          nextRunAt: new Date("2026-04-03T03:30:00.000Z"),
+          lastFiredAt: null,
+          lastResult: null,
+        },
+      ],
+    });
+
+    const summary = routineScheduleSummary(routine);
+    expect(summary).toContain("Europe/Zurich");
+    expect(summary).toContain("30 5 * * *");
+    expect(summary).toContain("+1 schedule");
+  });
+
   it("renders the routines sort control before the group control", async () => {
     routinesListMock.mockResolvedValue([]);
     issuesListMock.mockResolvedValue([]);
@@ -524,7 +499,7 @@ describe("Routines page", () => {
     });
   });
 
-  it("defaults the routines list to folder mode without rendering project groups", async () => {
+  it("defaults the routines list to project groups sorted by title", async () => {
     routinesListMock.mockResolvedValue([
       createRoutine({ id: "routine-1", title: "Weekly digest", projectId: "project-1" }),
       createRoutine({ id: "routine-2", title: "Morning sync", projectId: "project-1" }),
@@ -548,168 +523,20 @@ describe("Routines page", () => {
       await flush();
     });
 
-    for (let attempts = 0; attempts < 5 && !container.textContent?.includes("Morning sync"); attempts += 1) {
+    for (let attempts = 0; attempts < 5 && !container.textContent?.includes("Project Alpha"); attempts += 1) {
       await act(async () => {
         await flush();
       });
     }
 
     const text = container.textContent ?? "";
+    expect(text.indexOf("Project Alpha")).toBeLessThan(text.indexOf("Project Beta"));
     expect(text.indexOf("Morning sync")).toBeLessThan(text.indexOf("Weekly digest"));
-    expect(text).toContain("New folder");
+    expect(text.indexOf("Project Alpha")).toBeLessThan(text.indexOf("Morning sync"));
+    expect(text.indexOf("Weekly digest")).toBeLessThan(text.indexOf("Project Beta"));
 
     await act(async () => {
       root.unmount();
-    });
-  });
-
-  it("renders built-in routines in a dedicated section on the routines tab", async () => {
-    routinesListMock.mockResolvedValue([
-      createRoutine({
-        id: "routine-1",
-        title: "Morning sync",
-        projectId: "project-1",
-      }),
-      createRoutine({
-        id: "routine-2",
-        title: "Reflection review",
-        projectId: null,
-        originKind: "built_in_agent_bundle",
-        originId: "reflection-coach:recent-agent-reflection",
-      }),
-    ]);
-    issuesListMock.mockResolvedValue([]);
-    const root = createRoot(container);
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-      },
-    });
-
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <Routines />
-        </QueryClientProvider>,
-      );
-      await flush();
-    });
-
-    for (let attempts = 0; attempts < 5 && !container.textContent?.includes("Built-in routines"); attempts += 1) {
-      await act(async () => {
-        await flush();
-      });
-    }
-
-    const text = container.textContent ?? "";
-    expect(text.indexOf("Morning sync")).toBeLessThan(text.indexOf("Built-in routines"));
-    expect(text.indexOf("Built-in routines")).toBeLessThan(text.indexOf("Reflection review"));
-
-    await act(async () => {
-      root.unmount();
-    });
-  });
-
-  it("filters to Unfiled and shows the empty-folder state with a create CTA", async () => {
-    foldersListMock.mockResolvedValue({
-      kind: "routine",
-      allCount: 2,
-      unfiledCount: 1,
-      folders: [
-        {
-          id: "folder-reporting",
-          companyId: "company-1",
-          kind: "routine",
-          parentId: null,
-          name: "Reporting",
-          slug: "reporting",
-          systemKey: null,
-          path: "reporting",
-          depth: 1,
-          color: "#6366f1",
-          position: 0,
-          itemCount: 1,
-          createdAt: new Date("2026-07-01T00:00:00.000Z"),
-          updatedAt: new Date("2026-07-01T00:00:00.000Z"),
-        },
-        {
-          id: "folder-empty",
-          companyId: "company-1",
-          kind: "routine",
-          parentId: null,
-          name: "Empty folder",
-          slug: "empty-folder",
-          systemKey: null,
-          path: "empty-folder",
-          depth: 1,
-          color: null,
-          position: 1,
-          itemCount: 0,
-          createdAt: new Date("2026-07-01T00:00:00.000Z"),
-          updatedAt: new Date("2026-07-01T00:00:00.000Z"),
-        },
-      ],
-    });
-    routinesListMock.mockResolvedValue([
-      createRoutine({ id: "routine-1", title: "Filed digest", folderId: "folder-reporting" }),
-      createRoutine({ id: "routine-2", title: "Loose routine", folderId: null }),
-    ]);
-    issuesListMock.mockResolvedValue([]);
-
-    currentSearch = "folder=unfiled";
-    const root = createRoot(container);
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-      },
-    });
-
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <Routines />
-        </QueryClientProvider>,
-      );
-      await flush();
-    });
-    for (let attempts = 0; attempts < 5 && !container.textContent?.includes("Loose routine"); attempts += 1) {
-      await act(async () => {
-        await flush();
-      });
-    }
-
-    // Unfiled filter: only the folderless routine renders; the rail still lists folders.
-    expect(container.textContent).toContain("Loose routine");
-    expect(container.textContent).not.toContain("Filed digest");
-    expect(container.textContent).toContain("Reporting");
-    expect(container.textContent).toContain("Empty folder");
-
-    await act(async () => {
-      root.unmount();
-    });
-
-    // Remount filtered to the empty folder: empty state + create-into-folder CTA.
-    currentSearch = "folder=folder-empty";
-    const secondRoot = createRoot(container);
-    await act(async () => {
-      secondRoot.render(
-        <QueryClientProvider client={queryClient}>
-          <Routines />
-        </QueryClientProvider>,
-      );
-      await flush();
-    });
-    for (let attempts = 0; attempts < 5 && !container.textContent?.includes("This folder is empty"); attempts += 1) {
-      await act(async () => {
-        await flush();
-      });
-    }
-
-    expect(container.textContent).toContain("This folder is empty");
-    expect(container.textContent).toContain("New routine in this folder");
-
-    await act(async () => {
-      secondRoot.unmount();
     });
   });
 

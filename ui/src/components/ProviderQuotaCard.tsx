@@ -8,6 +8,8 @@ import { CodexSubscriptionPanel } from "./CodexSubscriptionPanel";
 import {
   billingTypeDisplayName,
   formatCents,
+  formatModelDisplayName,
+  formatTokenBreakdown,
   formatTokens,
   providerDisplayName,
   quotaSourceDisplayName,
@@ -53,31 +55,36 @@ export function ProviderQuotaCard({
   // card is mounted twice: once in the "all" tab grid and once in its per-provider tab).
   const totals = useMemo(() => {
     let inputTokens = 0, outputTokens = 0, costCents = 0;
-    let apiRunCount = 0, subRunCount = 0, subInputTokens = 0, subOutputTokens = 0;
+    let unpricedTokens = 0;
+    let apiRunCount = 0, subRunCount = 0, subInputTokens = 0, subCachedInputTokens = 0, subOutputTokens = 0;
     for (const r of rows) {
-      inputTokens += r.inputTokens;
+      inputTokens += r.inputTokens + r.cachedInputTokens;
       outputTokens += r.outputTokens;
       costCents += r.costCents;
+      if (r.costCents === 0 && r.billingType === "unknown") {
+        unpricedTokens += r.inputTokens + r.cachedInputTokens + r.outputTokens;
+      }
       apiRunCount += r.apiRunCount;
       subRunCount += r.subscriptionRunCount;
       subInputTokens += r.subscriptionInputTokens;
+      subCachedInputTokens += r.subscriptionCachedInputTokens;
       subOutputTokens += r.subscriptionOutputTokens;
     }
     const totalTokens = inputTokens + outputTokens;
-    const subTokens = subInputTokens + subOutputTokens;
-    // denominator: api-billed tokens (from cost_events) + subscription tokens (from heartbeat_runs)
-    const allTokens = totalTokens + subTokens;
+    const subTokens = subInputTokens + subCachedInputTokens + subOutputTokens;
     return {
       totalInputTokens: inputTokens,
       totalOutputTokens: outputTokens,
       totalTokens,
+      unpricedTokens,
       totalCostCents: costCents,
       totalApiRuns: apiRunCount,
       totalSubRuns: subRunCount,
       totalSubInputTokens: subInputTokens,
+      totalSubCachedInputTokens: subCachedInputTokens,
       totalSubOutputTokens: subOutputTokens,
       totalSubTokens: subTokens,
-      subSharePct: allTokens > 0 ? (subTokens / allTokens) * 100 : 0,
+      subSharePct: totalTokens > 0 ? (subTokens / totalTokens) * 100 : 0,
     };
   }, [rows]);
 
@@ -85,10 +92,12 @@ export function ProviderQuotaCard({
     totalInputTokens,
     totalOutputTokens,
     totalTokens,
+    unpricedTokens,
     totalCostCents,
     totalApiRuns,
     totalSubRuns,
     totalSubInputTokens,
+    totalSubCachedInputTokens,
     totalSubOutputTokens,
     totalSubTokens,
     subSharePct,
@@ -150,6 +159,9 @@ export function ProviderQuotaCard({
                   {" runs"}
                 </span>
               )}
+              {unpricedTokens > 0 ? (
+                <span className="ml-1.5">· includes {formatTokens(unpricedTokens)} legacy unverified</span>
+              ) : null}
             </CardDescription>
           </div>
           <span className="text-xl font-bold tabular-nums shrink-0">
@@ -205,7 +217,7 @@ export function ProviderQuotaCard({
                       </div>
                       <div className="h-2 w-full border border-border overflow-hidden">
                         <div
-                          className="h-full bg-primary/60 transition-(--tp-width) duration-150"
+                          className="h-full bg-primary/60 transition-[width] duration-150"
                           style={{ width: `${barPct}%` }}
                         />
                       </div>
@@ -234,7 +246,9 @@ export function ProviderQuotaCard({
                     {" · "}
                   </>
                 )}
-                <span className="font-mono text-foreground">{formatTokens(totalSubInputTokens)}</span> in
+                <span className="font-mono text-foreground">
+                  {formatTokens(totalSubInputTokens + totalSubCachedInputTokens)}
+                </span> in
                 {" · "}
                 <span className="font-mono text-foreground">{formatTokens(totalSubOutputTokens)}</span> out
               </p>
@@ -242,7 +256,7 @@ export function ProviderQuotaCard({
                 <>
                   <div className="h-1.5 w-full border border-border overflow-hidden">
                     <div
-                      className="h-full bg-primary/60 transition-(--tp-width) duration-150"
+                      className="h-full bg-primary/60 transition-[width] duration-150"
                       style={{ width: `${subSharePct}%` }}
                     />
                   </div>
@@ -261,24 +275,27 @@ export function ProviderQuotaCard({
             <div className="border-t border-border" />
             <div className="space-y-3">
               {rows.map((row) => {
-                const rowTokens = row.inputTokens + row.outputTokens;
+                const rowTokens = row.inputTokens + row.cachedInputTokens + row.outputTokens;
                 const tokenPct = totalTokens > 0 ? (rowTokens / totalTokens) * 100 : 0;
                 const costPct = totalCostCents > 0 ? (row.costCents / totalCostCents) * 100 : 0;
+                const isLegacyUnpriced = row.costCents === 0 && row.billingType === "unknown";
                 return (
                   <div key={`${row.provider}:${row.model}`} className="space-y-1.5">
                     {/* model name and cost */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <span className="text-xs text-muted-foreground truncate font-mono block">
-                          {row.model}
+                          {isLegacyUnpriced ? "Legacy unverified usage" : formatModelDisplayName(row.model)}
                         </span>
-                        <span className="text-(length:--text-micro) text-muted-foreground truncate block">
-                          {providerDisplayName(row.biller)} · {billingTypeDisplayName(row.billingType)}
+                        <span className="text-[11px] text-muted-foreground truncate block">
+                          {isLegacyUnpriced
+                            ? "Billing metadata unavailable · excluded from priced usage"
+                            : `${providerDisplayName(row.biller)} · ${billingTypeDisplayName(row.billingType)}`}
                         </span>
                       </div>
                       <div className="flex items-center gap-3 shrink-0 tabular-nums text-xs">
                         <span className="text-muted-foreground">
-                          {formatTokens(rowTokens)} tok
+                          {formatTokenBreakdown(row.inputTokens, row.cachedInputTokens, row.outputTokens)}
                         </span>
                         <span className="font-medium">{formatCents(row.costCents)}</span>
                       </div>
@@ -286,13 +303,13 @@ export function ProviderQuotaCard({
                     {/* token share bar */}
                     <div className="relative h-2 w-full border border-border overflow-hidden">
                       <div
-                        className="absolute inset-y-0 left-0 bg-primary/60 transition-(--tp-width) duration-150"
+                        className="absolute inset-y-0 left-0 bg-primary/60 transition-[width] duration-150"
                         style={{ width: `${tokenPct}%` }}
                         title={`${Math.round(tokenPct)}% of provider tokens`}
                       />
                       {/* cost share overlay — narrower, opaque, shows relative cost weight */}
                       <div
-                        className="absolute inset-y-0 left-0 bg-primary/85 transition-(--tp-width) duration-150"
+                        className="absolute inset-y-0 left-0 bg-primary/85 transition-[width] duration-150"
                         style={{ width: `${costPct}%` }}
                         title={`${Math.round(costPct)}% of provider cost`}
                       />
@@ -314,7 +331,7 @@ export function ProviderQuotaCard({
                   Subscription quota
                 </p>
                 {quotaSource && !isClaudeQuotaPanel && !isCodexQuotaPanel ? (
-                  <span className="text-(length:--text-nano) uppercase tracking-(--tracking-eyebrow) text-muted-foreground">
+                  <span className="text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
                     {quotaSourceDisplayName(quotaSource)}
                   </span>
                 ) : null}
@@ -338,10 +355,10 @@ export function ProviderQuotaCard({
                         qw.usedPercent == null
                           ? null
                           : qw.usedPercent >= 90
-                            ? "bg-(--status-task-blocked)"
+                            ? "bg-red-400"
                             : qw.usedPercent >= 70
-                              ? "bg-(--status-task-todo)"
-                              : "bg-(--status-task-done)";
+                              ? "bg-yellow-400"
+                              : "bg-green-400";
                       return (
                         <div key={qw.label} className="space-y-1">
                           <div className="flex items-center justify-between gap-2 text-xs">
@@ -356,7 +373,7 @@ export function ProviderQuotaCard({
                           {qw.usedPercent != null && fillColor != null && (
                             <div className="h-2 w-full border border-border overflow-hidden">
                               <div
-                                className={`h-full transition-(--tp-width) duration-150 ${fillColor}`}
+                                className={`h-full transition-[width] duration-150 ${fillColor}`}
                                 style={{ width: `${qw.usedPercent}%` }}
                               />
                             </div>

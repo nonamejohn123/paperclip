@@ -11,14 +11,18 @@ The current implementation target is V1 and is defined in `doc/SPEC-implementati
 
 Before making changes, read in this order:
 
-1. `doc/GOAL.md`
-2. `doc/PRODUCT.md`
-3. `doc/SPEC-implementation.md`
-4. `doc/DEVELOPING.md`
-5. `doc/DATABASE.md`
+1. `.ck-agent/CONTINUITY.md` when operating or modifying the live CK/Hetzner instance
+2. `doc/GOAL.md`
+3. `doc/PRODUCT.md`
+4. `doc/SPEC-implementation.md`
+5. `doc/DEVELOPING.md`
+6. `doc/DATABASE.md`
 
 `doc/SPEC.md` is long-horizon product context.
 `doc/SPEC-implementation.md` is the concrete V1 build contract.
+`.ck-agent/CONTINUITY.md` is the security-safe, current handoff for the live
+fork. Keep it current when live architecture, safety constraints, verification
+evidence, or the prioritized operational backlog changes. Never put secrets in it.
 
 ## 3. Repo Map
 
@@ -181,19 +185,26 @@ A change is done when all are true:
 
 ## 11. Fork-Specific: HenkDz/paperclip
 
-This is a fork of `paperclipai/paperclip` with QoL patches and a **built-in** Hermes adapter story on branch `feat/externalize-hermes-adapter` ([tree](https://github.com/HenkDz/paperclip/tree/feat/externalize-hermes-adapter)).
+This checkout carries QoL patches from `HenkDz/paperclip` and an
+**external-only** Hermes adapter contract. The historical
+`feat/externalize-hermes-adapter` branch was no longer advertised by that remote
+when last verified on 2026-07-22, so do not assume that remote branch is a safe
+merge target. Preserve the contract below until its replacement is reconciled
+explicitly.
 
 ### Branch Strategy
 
-- `feat/externalize-hermes-adapter` now ships `hermes_local` and `hermes_gateway` as built-in core adapters.
-- Older fork branches may still document plugin-only Hermes; treat this file as authoritative for the current branch.
+- Core has **no** `hermes-paperclip-adapter` dependency and **no** built-in
+  `hermes_local` registration. Install Hermes via the Adapter Plugin manager
+  (`@henkey/hermes-paperclip-adapter` or a `file:` path).
+- Older fork branches may still document built-in Hermes; treat this file as
+  authoritative for this checkout's external-only contract.
 
-### Hermes (built-in)
+### Hermes (plugin only)
 
-- `hermes_local` is available without Adapter manager installation and runs the local Hermes CLI.
-- `hermes_gateway` is available without Adapter manager installation and calls an already-running Hermes API server.
-- Operators may still install external Hermes packages through Adapter manager to override/shadow the built-ins.
-- Optional: `file:` entry in `~/.paperclip/adapter-plugins.json` remains useful for local development of override packages.
+- Register through **Board → Adapter manager** (same as Droid). Type remains `hermes_local` once the package is loaded.
+- UI uses generic **config-schema** + **ui-parser.js** from the package — no Hermes imports in `server/` or `ui/` source.
+- Optional: `file:` entry in `~/.paperclip/adapter-plugins.json` for local dev of the adapter repo.
 
 ### Local Dev
 
@@ -218,9 +229,5 @@ PR #2218 (`feat/external-adapter-phase1`) adds external adapter support. See roo
 - Adapters can be loaded as external plugins via `~/.paperclip/adapter-plugins.json`
 - The plugin-loader should have ZERO hardcoded adapter imports — pure dynamic loading
 - `createServerAdapter()` must include ALL optional fields (especially `detectModel`)
-- Built-in UI adapters can shadow external plugin parsers; external override pause/resume should restore the built-in parser.
-- Reference external adapters: Droid (npm); Hermes can also be tested as an override package.
-
-## Design system
-
-`DESIGN.md` at the repo root is the source of truth for UI design decisions. The token-only rule applies to all `ui/` changes: every color, spacing, radius, type, shadow, and motion value in `ui/src/components/**` and `ui/src/pages/**` comes from the token layer in `ui/src/index.css` — no hex, raw px, arbitrary Tailwind bracket values, or raw `font-size`/`fontSize` declarations in components, outside the documented allowlist in `ui/src/index.css`. Run `pnpm check:token-gates` (`scripts/check-token-gates.mjs`) before committing UI changes — it fails on any violation not covered by that allowlist.
+- Built-in UI adapters can shadow external plugin parsers — remove built-in when fully externalizing
+- Reference external adapters: Hermes (`@henkey/hermes-paperclip-adapter` or `file:`) and Droid (npm)

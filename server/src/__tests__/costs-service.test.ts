@@ -1,9 +1,9 @@
 import express from "express";
 import request from "supertest";
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { afterAll, afterEach, beforeAll } from "vitest";
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
 import {
   createDb,
   companies,
@@ -311,8 +311,7 @@ describe("cost routes", () => {
       .patch("/api/agents/agent-1/budgets")
       .send({ budgetMonthlyCents: 2500 });
 
-    expect(res.status).toBe(404);
-    expect(res.body.error).toBe("Agent not found");
+    expect(res.status).toBe(403);
     expect(mockAgentService.update).not.toHaveBeenCalled();
   });
 
@@ -434,10 +433,10 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
     await tempDb?.cleanup();
   });
 
-  it("persists unpriced token usage without inflating monthly spend", async () => {
+  it("keeps one idempotent cost row per model for a mixed-model heartbeat", async () => {
     const companyId = randomUUID();
     const agentId = randomUUID();
-
+    const runId = randomUUID();
     await db.insert(companies).values({
       id: companyId,
       name: "Paperclip",
@@ -447,33 +446,68 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
     await db.insert(agents).values({
       id: agentId,
       companyId,
-      name: "CLI Agent",
+      name: "Mixed Model Agent",
       role: "engineer",
-      status: "active",
-      adapterType: "codex_local",
+      status: "idle",
+      adapterType: "ck_local",
       adapterConfig: {},
       runtimeConfig: {},
       permissions: {},
     });
-
-    const event = await costs.createEvent(companyId, {
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
       agentId,
-      provider: "openai",
-      biller: "chatgpt",
-      billingType: "subscription_included",
-      costStatus: "unpriced",
-      model: "gpt-5.6-terra",
-      inputTokens: 2_732_577,
-      cachedInputTokens: 2_632_998,
-      outputTokens: 32_644,
-      costCents: 0,
-      occurredAt: new Date("2026-07-13T14:22:54.000Z"),
+      invocationSource: "assignment",
+      status: "succeeded",
     });
 
-    expect(event.costStatus).toBe("unpriced");
-    expect(event.inputTokens).toBe(2_732_577);
-    const [agent] = await db.select().from(agents).where(eq(agents.id, agentId));
-    expect(agent?.spentMonthlyCents).toBe(0);
+    const base = {
+      heartbeatRunId: runId,
+      agentId,
+      provider: "deepseek",
+      biller: "deepseek",
+      billingType: "metered_api",
+      occurredAt: new Date("2026-07-19T00:00:00.000Z"),
+    };
+    await costs.createEvent(companyId, {
+      ...base,
+      model: "deepseek-v4-pro",
+      inputTokens: 700,
+      cachedInputTokens: 200,
+      outputTokens: 100,
+      costCents: 0.04,
+    });
+    await costs.createEvent(companyId, {
+      ...base,
+      model: "deepseek-v4-flash",
+      inputTokens: 300,
+      cachedInputTokens: 100,
+      outputTokens: 50,
+      costCents: 0.01,
+    });
+    // Retrying either row must recover it, not double-charge the heartbeat.
+    await costs.createEvent(companyId, {
+      ...base,
+      model: "deepseek-v4-flash",
+      inputTokens: 300,
+      cachedInputTokens: 100,
+      outputTokens: 50,
+      costCents: 0.01,
+    });
+
+    const rows = await db
+      .select()
+      .from(costEvents)
+      .where(eq(costEvents.heartbeatRunId, runId));
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.model).sort()).toEqual([
+      "deepseek-v4-flash",
+      "deepseek-v4-pro",
+    ]);
+    await expect(costs.summary(companyId)).resolves.toMatchObject({
+      spendCents: 0.05,
+    });
   });
 
   it("aggregates cost event sums above int32 without raising Postgres integer overflow", async () => {
@@ -557,7 +591,6 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
     const rootIssueId = randomUUID();
     const childIssueId = randomUUID();
     const grandchildIssueId = randomUUID();
-    const harnessIssueId = randomUUID();
     const siblingIssueId = randomUUID();
 
     await db.insert(companies).values({
@@ -606,18 +639,6 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
         priority: "medium",
         issueNumber: 3,
         identifier: "TST-3",
-      },
-      {
-        id: harnessIssueId,
-        companyId,
-        parentId: rootIssueId,
-        title: "Hidden skill test harness",
-        status: "done",
-        priority: "medium",
-        issueNumber: 5,
-        identifier: "TST-5",
-        workMode: "skill_test",
-        harnessKind: "skill_test",
       },
       {
         id: siblingIssueId,
@@ -709,7 +730,6 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
     const rootIssueId = randomUUID();
     const childIssueId = randomUUID();
     const grandchildIssueId = randomUUID();
-    const harnessIssueId = randomUUID();
     const siblingIssueId = randomUUID();
 
     await db.insert(companies).values({
@@ -768,24 +788,11 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
         issueNumber: 4,
         identifier: "TST-4",
       },
-      {
-        id: harnessIssueId,
-        companyId,
-        parentId: rootIssueId,
-        title: "Harness child",
-        status: "done",
-        priority: "medium",
-        workMode: "skill_test",
-        harnessKind: "skill_test",
-        issueNumber: 5,
-        identifier: "TST-5",
-      },
     ]);
 
     const linkedViaContextRunId = randomUUID();
     const linkedViaActivityRunId = randomUUID();
     const grandchildRunId = randomUUID();
-    const harnessRunId = randomUUID();
     const siblingRunId = randomUUID();
     const livePartialRunId = randomUUID();
 
@@ -821,17 +828,6 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
         startedAt: new Date("2026-04-10T00:10:00.000Z"),
         finishedAt: new Date("2026-04-10T00:10:30.000Z"),
         contextSnapshot: { issueId: grandchildIssueId },
-      },
-      // 45s harness run under root - should be excluded from visible issue tree rollups
-      {
-        id: harnessRunId,
-        companyId,
-        agentId,
-        invocationSource: "on_demand",
-        status: "completed",
-        startedAt: new Date("2026-04-10T00:15:00.000Z"),
-        finishedAt: new Date("2026-04-10T00:15:45.000Z"),
-        contextSnapshot: { issueId: harnessIssueId },
       },
       // sibling run NOT under root – should be excluded
       {

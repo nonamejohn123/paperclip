@@ -1,4 +1,4 @@
-const BOARD_ROUTE_ROOTS = new Set([
+export const BOARD_ROUTE_ROOTS = [
   "dashboard",
   "companies",
   "company",
@@ -6,7 +6,6 @@ const BOARD_ROUTE_ROOTS = new Set([
   "teams-catalog",
   "org",
   "agents",
-  "apps",
   "projects",
   "workspaces",
   "execution-workspaces",
@@ -14,21 +13,19 @@ const BOARD_ROUTE_ROOTS = new Set([
   "routines",
   "goals",
   "artifacts",
-  "tools",
   "approvals",
   "costs",
   "usage",
   "activity",
-  "decisions",
   "inbox",
   "board-chat",
-  "artifacts",
   "u",
   "design-guide",
   "search",
   "settings",
-  "timeline",
-]);
+] as const;
+
+const BOARD_ROUTE_ROOT_SET = new Set<string>(BOARD_ROUTE_ROOTS);
 
 const GLOBAL_ROUTE_ROOTS = new Set(["auth", "invite", "board-claim", "cli-auth", "docs", "instance"]);
 
@@ -60,14 +57,14 @@ export function isGlobalPath(pathname: string): boolean {
 export function isBoardPathWithoutPrefix(pathname: string): boolean {
   const root = getRootSegment(pathname);
   if (!root) return false;
-  return BOARD_ROUTE_ROOTS.has(root.toLowerCase());
+  return BOARD_ROUTE_ROOT_SET.has(root.toLowerCase());
 }
 
 export function extractCompanyPrefixFromPath(pathname: string): string | null {
   const segments = pathname.split("/").filter(Boolean);
   if (segments.length === 0) return null;
   const first = segments[0]!.toLowerCase();
-  if (GLOBAL_ROUTE_ROOTS.has(first) || BOARD_ROUTE_ROOTS.has(first)) {
+  if (GLOBAL_ROUTE_ROOTS.has(first) || BOARD_ROUTE_ROOT_SET.has(first)) {
     return null;
   }
   return normalizeCompanyPrefix(segments[0]!);
@@ -86,34 +83,13 @@ export function applyCompanyPrefix(path: string, companyPrefix: string | null | 
   return `/${prefix}${pathname}${search}${hash}`;
 }
 
-/**
- * Build a company-prefixed href for an experimental Cases route, e.g.
- * `caseHref("PAP", "PAP-C5")` → `/PAP/cases/PAP-C5`.
- *
- * Case paths carry identifiers like `PAP-C5` in the first segment, which the
- * generic {@link applyCompanyPrefix} mistakes for a company prefix ("CASES") and
- * therefore leaves `/cases/...` unprefixed — every case link then only resolves
- * via the PAP-13002 unprefixed→prefixed redirect. This builder emits the
- * prefixed href directly so case-to-case navigation matches the rest of the app.
- * Falls back to the unprefixed path (still valid via the redirect) when no
- * company is active.
- */
-export function caseHref(
-  companyPrefix: string | null | undefined,
-  ...segments: string[]
-): string {
-  const suffix = ["cases", ...segments].filter(Boolean).join("/");
-  if (!companyPrefix) return `/${suffix}`;
-  return `/${normalizeCompanyPrefix(companyPrefix)}/${suffix}`;
-}
-
 export function toCompanyRelativePath(path: string): string {
   const { pathname, search, hash } = splitPath(path);
   const segments = pathname.split("/").filter(Boolean);
 
   if (segments.length >= 2) {
     const second = segments[1]!.toLowerCase();
-    if (!GLOBAL_ROUTE_ROOTS.has(segments[0]!.toLowerCase()) && BOARD_ROUTE_ROOTS.has(second)) {
+    if (!GLOBAL_ROUTE_ROOTS.has(segments[0]!.toLowerCase()) && BOARD_ROUTE_ROOT_SET.has(second)) {
       return `/${segments.slice(1).join("/")}${search}${hash}`;
     }
   }
