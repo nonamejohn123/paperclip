@@ -27,12 +27,20 @@ import {
   DATA_APPROVALS,
   ACTION_APPROVAL_SEND,
   ACTION_APPROVAL_CANCEL,
+  ACTION_APPROVAL_ATTACHMENT_SET,
+  ACTION_APPROVAL_ATTACHMENT_REMOVE,
 } from "./manifest.js";
 import { registerFounderBrief } from "./founder-brief.js";
 import { supersededRecurringIssues } from "./recurring-issue-lifecycle.js";
 import { Espo } from "./espo.js";
 import { selfHealCityFromStreet } from "./crm-selfheal.js";
-import { sendVenueEmailM, ensurePendingSendTable, reviewOutreachMessage } from "./tools.js";
+import {
+  sendVenueEmailM,
+  ensurePendingSendTable,
+  reviewOutreachMessage,
+  preparePendingSendAttachmentIds,
+  finalizePendingSendAttachments,
+} from "./tools.js";
 import { registerInquiryIngestor } from "./loop/ingestor.js";
 import { registerB2bReplyEscalator } from "./loop/b2b-escalate.js";
 import { registerB2bMailSync } from "./loop/mail-sync.js";
@@ -528,14 +536,27 @@ const plugin = definePlugin({
         });
       }
       const rows = (await sql`
-        select id, issue_id, account_id, venue_name, to_email, subject, draft_body, body, edited, created_at
-        from ck_eval.pending_send where status = 'pending' order by created_at desc limit 100
+        select p.id, p.issue_id, p.account_id, p.venue_name, p.to_email, p.subject,
+               p.draft_body, p.body, p.edited, p.created_at,
+               a.id as attachment_id, a.file_name as attachment_name,
+               a.content_type as attachment_type, a.size_bytes as attachment_size
+        from ck_eval.pending_send p
+        left join ck_eval.pending_send_attachment a
+          on a.pending_send_id = p.id and a.status = 'active'
+        where p.status = 'pending'
+        order by p.created_at desc limit 100
       `) as unknown as Array<Record<string, unknown>>;
       return {
         pending: rows.map((r) => ({
           id: r.id, issueId: r.issue_id, accountId: r.account_id, venue: r.venue_name,
           to: r.to_email, subject: r.subject, body: r.body, draftBody: r.draft_body,
           edited: r.edited, createdAt: r.created_at,
+          attachment: r.attachment_id ? {
+            id: r.attachment_id,
+            name: r.attachment_name,
+            contentType: r.attachment_type,
+            size: r.attachment_size,
+          } : null,
         })),
         count: rows.length, generatedAt: new Date().toISOString(),
       };
@@ -565,10 +586,27 @@ const plugin = definePlugin({
       }
       const espo = await resolveEspo(ctx);
       if (!espo) { await sql`update ck_eval.pending_send set status = 'pending' where id = ${id}`; throw new Error("no Espo config"); }
-      const res = await sendVenueEmailM(espo, { to: String(row.to_email), subject: finalSubject, body: finalBody, account_id: String(row.account_id), in_reply_to: row.in_reply_to ? String(row.in_reply_to) : undefined });
+      let attachmentIds: string[] = [];
+      try {
+        attachmentIds = await preparePendingSendAttachmentIds(sql, espo, id);
+      } catch (error) {
+        await sql`update ck_eval.pending_send set status = 'pending', updated_at = now() where id = ${id} and status = 'sending'`;
+        throw new Error(`Attachment preparation failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      const res = await sendVenueEmailM(espo, {
+        to: String(row.to_email), subject: finalSubject, body: finalBody,
+        account_id: String(row.account_id),
+        in_reply_to: row.in_reply_to ? String(row.in_reply_to) : undefined,
+        attachment_ids: attachmentIds,
+      });
       if (!res.ok) { await sql`update ck_eval.pending_send set status = 'pending' where id = ${id}`; throw new Error(res.error); }
       const editedFromDraft = finalBody.trim() !== String(row.draft_body).trim() || finalSubject.trim() !== String(row.subject).trim();
       await sql`update ck_eval.pending_send set status = 'sent', body = ${finalBody}, subject = ${finalSubject}, edited = ${editedFromDraft}, email_id = ${String((res as { email_id?: unknown }).email_id ?? "")}, resolved_at = now() where id = ${id}`;
+      await finalizePendingSendAttachments(sql, id).catch((error) => {
+        ctx.logger.warn(
+          `Email sent but attachment cleanup failed for ${id}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
       // LEARN-FROM-EDITS: if Alan changed the copy, store the correction as a durable memory the drafting
       // agent recalls next time — the corpus learns even though the model is frozen (ADR-020).
       if (
@@ -610,6 +648,57 @@ const plugin = definePlugin({
       };
     });
 
+    ctx.actions.register(ACTION_APPROVAL_ATTACHMENT_SET, async (params) => {
+      const p = params as { id?: string; name?: string; contentType?: string; dataUrl?: string };
+      const id = String(p.id || "").trim();
+      const contentType = String(p.contentType || "").trim().toLowerCase();
+      const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+      if (!id) throw new Error("id is required");
+      if (!allowedTypes.has(contentType)) throw new Error("Only JPEG, PNG, and WebP images are supported.");
+      const fileName = String(p.name || "image").replace(/[\\/\u0000-\u001f\u007f]/g, "_").slice(0, 180).trim();
+      if (!fileName) throw new Error("The image needs a file name.");
+      const prefix = `data:${contentType};base64,`;
+      const dataUrl = String(p.dataUrl || "");
+      if (!dataUrl.startsWith(prefix)) throw new Error("The uploaded image data does not match its file type.");
+      const contentBase64 = dataUrl.slice(prefix.length);
+      if (!contentBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(contentBase64)) throw new Error("The uploaded image data is invalid.");
+      const sizeBytes = Buffer.from(contentBase64, "base64").byteLength;
+      if (!sizeBytes || sizeBytes > 5 * 1024 * 1024) throw new Error("The image must be 5 MB or smaller.");
+      const sql = db(await resolveDbUrl(ctx));
+      await ensurePendingSendTable(sql);
+      await sql.begin(async (tx) => {
+        const pending = await tx`select id from ck_eval.pending_send where id = ${id} and status = 'pending' for update`;
+        if (!pending.length) throw new Error("This email is no longer pending.");
+        await tx`
+          update ck_eval.pending_send_attachment
+          set status = 'replaced', content_base64 = null, updated_at = now()
+          where pending_send_id = ${id} and status = 'active'
+        `;
+        await tx`
+          insert into ck_eval.pending_send_attachment
+            (pending_send_id, file_name, content_type, size_bytes, content_base64)
+          values (${id}, ${fileName}, ${contentType}, ${sizeBytes}, ${contentBase64})
+        `;
+      });
+      return { ok: true, name: fileName, contentType, size: sizeBytes };
+    });
+
+    ctx.actions.register(ACTION_APPROVAL_ATTACHMENT_REMOVE, async (params) => {
+      const id = String((params as { id?: string }).id || "").trim();
+      if (!id) throw new Error("id is required");
+      const sql = db(await resolveDbUrl(ctx));
+      await ensurePendingSendTable(sql);
+      const rows = await sql`
+        update ck_eval.pending_send_attachment a
+        set status = 'removed', content_base64 = null, updated_at = now()
+        from ck_eval.pending_send p
+        where a.pending_send_id = p.id
+          and p.id = ${id} and p.status = 'pending' and a.status = 'active'
+        returning a.id
+      `;
+      return { ok: true, removed: rows.length > 0 };
+    });
+
     // Action: Cancel — drop a pending outreach without sending; clears its card.
     ctx.actions.register(ACTION_APPROVAL_CANCEL, async (params) => {
       const id = String((params as { id?: string }).id || "");
@@ -618,6 +707,11 @@ const plugin = definePlugin({
       await ensurePendingSendTable(sql);
       const rows = (await sql`update ck_eval.pending_send set status = 'cancelled', resolved_at = now()
         where id = ${id} and status = 'pending' returning interaction_id`) as unknown as Array<{ interaction_id?: string }>;
+      await sql`
+        update ck_eval.pending_send_attachment
+        set status = 'cancelled', content_base64 = null, updated_at = now()
+        where pending_send_id = ${id} and status = 'active'
+      `;
       if (rows.length && rows[0].interaction_id) {
         await sql`
           update issue_thread_interactions

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import {
   namedSalutation,
+  sendVenueEmailM,
   verifySalutationIdentity,
   verifyVenueRecipient,
 } from "./tools.js";
@@ -44,4 +45,26 @@ test("neutral greetings are never interpreted as named recipients", () => {
   assert.equal(namedSalutation("Sehr geehrte Damen und Herren\n\nGuten Tag."), null);
   assert.equal(namedSalutation("Guten Tag\n\nGuten Tag."), null);
   assert.equal(namedSalutation("Grüezi zusammen\n\nGuten Tag."), null);
+});
+
+test("approved Espo email includes prepared attachment IDs", async () => {
+  let emailAttrs: Record<string, unknown> | null = null;
+  const espo = {
+    get: async () => ({ name: "Tres Hermanos", emailAddress: "alan@treshermanos.ch" }),
+    related: async () => ({ list: [] }),
+    create: async (entity: string, attrs: Record<string, unknown>) => {
+      assert.equal(entity, "Email");
+      emailAttrs = attrs;
+      return { id: "email-1" };
+    },
+  };
+  const result = await sendVenueEmailM(espo, {
+    to: "alan@treshermanos.ch",
+    subject: "El Caimán presentation",
+    body: "Guten Tag\n\nPlease find the El Caimán image attached.",
+    account_id: "account-1",
+    attachment_ids: ["attachment-1"],
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual((emailAttrs as Record<string, unknown> | null)?.attachmentsIds, ["attachment-1"]);
 });
