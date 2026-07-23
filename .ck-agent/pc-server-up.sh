@@ -56,6 +56,7 @@ PGPW="$(docker inspect pc-postgres --format '{{range .Config.Env}}{{println .}}{
 docker exec -d pc-build sh -c "cd /work && \
   DATABASE_URL='postgres://paperclip:${PGPW}@127.0.0.1:5432/ck_workforce' \
   PORT=3100 PAPERCLIP_TELEMETRY_DISABLED=1 \
+  PATH='/work/.home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
   CK_ESPO_SEND_LIVE=1 \
   PAPERCLIP_SECRETS_MASTER_KEY_FILE=/work/.pc-master.key \
   PAPERCLIP_ALLOWED_HOSTNAMES='quita-divino,quita-divino.tail86580f.ts.net,100.94.48.41,localhost,127.0.0.1' \
