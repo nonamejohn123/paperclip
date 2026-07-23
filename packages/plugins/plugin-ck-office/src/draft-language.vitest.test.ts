@@ -93,6 +93,23 @@ test("the outreach gate rejects a spaced separator hyphen in the subject", () =>
   assert.match(result.violations.join("\n"), /spaced hyphen/);
 });
 
+test("product URLs are excluded from prose hyphen checks", () => {
+  const result = reviewOutreachMessage(
+    "El Caimán for Le Fumoir",
+    "Dear Carla\n\nYou can see the El Caimán line here:\nhttps://www.treshermanos.ch/en/boutique/discovery-offer-el-caiman/\n\nCould that be of interest to you?\n\nWarm regards\nAlan Christopherson\nTres Hermanos",
+  );
+  assert.equal(result.pass, true, result.violations.join("\n"));
+});
+
+test("hyphenated prose remains blocked when a URL is present", () => {
+  const result = reviewOutreachMessage(
+    "El Caimán for Le Fumoir",
+    "Dear Carla\n\nThis is a creamy-balanced cigar.\nhttps://www.treshermanos.ch/en/boutique/discovery-offer-el-caiman/\n\nWarm regards\nAlan Christopherson\nTres Hermanos",
+  );
+  assert.equal(result.pass, false);
+  assert.match(result.violations.join("\n"), /connective\/suspended hyphen/);
+});
+
 test("French outreach rejects the English word cigars", () => {
   const result = reviewDraft(
     "Madame, Monsieur,\n\nNous proposons des cigars faits main.\n\nBien cordialement\nAlan Christopherson\nTres Hermanos",

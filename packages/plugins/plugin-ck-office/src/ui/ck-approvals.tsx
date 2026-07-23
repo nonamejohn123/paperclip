@@ -60,6 +60,7 @@ export function CkApprovalsPage(_props: PluginPageProps) {
   const [edits, setEdits] = useState<Record<string, { subject: string; body: string }>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
 
   // Native task-card decisions happen outside the plugin page. Poll the small
   // pending queue so a Hold/accept in another tab is reflected here without a
@@ -78,7 +79,7 @@ export function CkApprovalsPage(_props: PluginPageProps) {
     const v = val(p);
     // eslint-disable-next-line no-alert
     if (!confirm(`Approve & Send for ${p.venue}?\n\nRequested: ${p.to}\nWithout CK_ESPO_SEND_LIVE=1 on the host, delivery goes to alan@treshermanos.ch (test-lock). Test/experiment wording is refused to venues.`)) return;
-    setBusy(p.id); setMsg(null);
+    setBusy(p.id); setMsg(null); setRowErrors((errors) => ({ ...errors, [p.id]: "" }));
     try {
       const r = (await send({ id: p.id, subject: v.subject, body: v.body })) as { edited?: boolean; test_lock?: boolean; live_send?: boolean; delivered_to?: string } | undefined;
       const dest = r?.delivered_to || p.to;
@@ -86,7 +87,7 @@ export function CkApprovalsPage(_props: PluginPageProps) {
       setEdits((e) => { const n = { ...e }; delete n[p.id]; return n; });
       refresh();
     } catch (e) {
-      setMsg(`Send failed: ${(e as Error).message}`);
+      setRowErrors((errors) => ({ ...errors, [p.id]: `Send failed: ${(e as Error).message}` }));
     } finally { setBusy(null); }
   }
   async function drop(p: Pending) {
@@ -99,14 +100,14 @@ export function CkApprovalsPage(_props: PluginPageProps) {
   async function attachImage(p: Pending, file: File | undefined) {
     if (!file) return;
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      setMsg("Attachment failed: choose a JPEG, PNG, or WebP image.");
+      setRowErrors((errors) => ({ ...errors, [p.id]: "Attachment failed: choose a JPEG, PNG, or WebP image." }));
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
-      setMsg("Attachment failed: the image must be 5 MB or smaller.");
+      setRowErrors((errors) => ({ ...errors, [p.id]: "Attachment failed: the image must be 5 MB or smaller." }));
       return;
     }
-    setBusy(p.id); setMsg(null);
+    setBusy(p.id); setMsg(null); setRowErrors((errors) => ({ ...errors, [p.id]: "" }));
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -118,18 +119,18 @@ export function CkApprovalsPage(_props: PluginPageProps) {
       setMsg(`${file.name} attached. It will be sent only when you approve the email.`);
       refresh();
     } catch (e) {
-      setMsg(`Attachment failed: ${(e as Error).message}`);
+      setRowErrors((errors) => ({ ...errors, [p.id]: `Attachment failed: ${(e as Error).message}` }));
     } finally { setBusy(null); }
   }
 
   async function detachImage(p: Pending) {
-    setBusy(p.id); setMsg(null);
+    setBusy(p.id); setMsg(null); setRowErrors((errors) => ({ ...errors, [p.id]: "" }));
     try {
       await removeAttachment({ id: p.id });
       setMsg("Attachment removed. The email remains pending and unsent.");
       refresh();
     } catch (e) {
-      setMsg(`Could not remove attachment: ${(e as Error).message}`);
+      setRowErrors((errors) => ({ ...errors, [p.id]: `Could not remove attachment: ${(e as Error).message}` }));
     } finally { setBusy(null); }
   }
 
@@ -198,6 +199,11 @@ export function CkApprovalsPage(_props: PluginPageProps) {
                 <button style={{ ...btn("#e2e8f0"), color: "#334155" }} disabled={working} onClick={() => setEdits((e) => { const n = { ...e }; delete n[p.id]; return n; })}>Revert edits</button>
               ) : null}
             </div>
+            {rowErrors[p.id] ? (
+              <div role="alert" style={{ padding: "9px 11px", borderRadius: 7, background: "#fef2f2", border: "1px solid #fca5a5", color: "#991b1b", fontSize: 13 }}>
+                {rowErrors[p.id]}
+              </div>
+            ) : null}
           </div>
         );
       })}
