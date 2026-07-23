@@ -78,6 +78,17 @@ mistakenly rejected because the El Caimán product URL contains hyphens. Version
 errors inside the affected outbox card. Never infer delivery from a button tap;
 confirm `pending_send.email_id` and the Espo Email record before retrying.
 
+The native `grok_local` adapter is available and authenticated in the live
+Paperclip runtime with model `grok-4.5`. Its persistent binary is installed at
+`/work/.home/.local/bin/grok`; the server launcher adds that directory to PATH
+for future restarts. The live adapter environment test passed command,
+authentication, model discovery, and hello probes. Experimental agent
+`REV-GROK Draft Quality Candidate` is manual/draft-only with web disabled and
+no email or CRM capability. Its first controlled German sample proved the
+integration but retained formal phrases Alan had already rejected, so do not
+replace REV-06 or publish its output automatically. Use isolated comparison
+tasks and human review until its writing is demonstrably better.
+
 The plugin worker has been healthy since the invocation-scope concurrency fix.
 DeepSeek Pro and Flash have both produced real, correctly priced cost events.
 The recurring UI build warnings about CSS `::highlight` and the approximately
