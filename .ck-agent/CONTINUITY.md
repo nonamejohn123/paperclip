@@ -71,6 +71,13 @@ file bytes cleared. Carla Monteiro's 2026-07-23 owner-edited El Caimán reply is
 stored as the authoritative pending body and remains unsent; do not replace it
 with the older generated draft.
 
+The outreach punctuation gate must evaluate prose, not URL or email-address
+syntax. A 2026-07-23 send attempt for Carla was correctly kept pending but was
+mistakenly rejected because the El Caimán product URL contains hyphens. Version
+0.43.9 strips URLs/addresses only for punctuation-style checks and renders send
+errors inside the affected outbox card. Never infer delivery from a button tap;
+confirm `pending_send.email_id` and the Espo Email record before retrying.
+
 The plugin worker has been healthy since the invocation-scope concurrency fix.
 DeepSeek Pro and Flash have both produced real, correctly priced cost events.
 The recurring UI build warnings about CSS `::highlight` and the approximately

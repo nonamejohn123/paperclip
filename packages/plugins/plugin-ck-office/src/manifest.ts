@@ -67,7 +67,7 @@ export const PAGE_APPROVALS_ROUTE = "ck-approvals";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.43.8",
+  version: "0.43.9",
   displayName: "CK Evaluation Office",
   description:
     "Runs CK's operating cadence and governance. Daily Huddle (ADR-018), the Weekly Tactical / Level-10 meeting (SPC-filtered pre-read + IDS with a mandated Red-Team + golden-case write-back), governance regression/meta-eval, the Founder Brief, plus a CK Evaluation UI page.",

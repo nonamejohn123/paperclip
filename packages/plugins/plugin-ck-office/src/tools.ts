@@ -518,6 +518,12 @@ export function reviewDraft(
   opts: { venueName?: string; otherVenueNames?: string[] } = {},
 ): { pass: boolean; violations: string[]; checks: number } {
   const t = String(text || "");
+  // URLs and email addresses are transport/reference syntax, not prose. Keep
+  // punctuation style rules from rejecting a human-approved product link or
+  // a hyphenated domain while continuing to inspect the surrounding copy.
+  const proseForPunctuation = t
+    .replace(/\bhttps?:\/\/[^\s<>()]+/gi, " ")
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, " ");
   const v: string[] = [];
   if (/CK\s*IT\s*Solutions/i.test(t)) v.push("Reveals internal identity 'CK IT Solutions' — forbidden outward (seller face is Tres Hermanos).");
   if (/ß/.test(t)) v.push("Contains 'ß' — Swiss German must use 'ss'.");
@@ -534,14 +540,14 @@ export function reviewDraft(
     v.push("Misspells Cañonazo as 'Canonazo' — preserve the verified product name 'Cañonazo'.");
   // Anti-AI-tell (owner rule): NEVER em/en dashes, never connective/suspended hyphens — they read as
   // machine-written. Enforced here (not just in instructions) so no draft can pass with them.
-  if (/[‒–—―−]/.test(t))
+  if (/[‒–—―−]/.test(proseForPunctuation))
     v.push("Contains an em/en dash (— or –) — FORBIDDEN in outreach: it reads as AI-written. Use a comma, a period, or reword (owner rule).");
-  if (/\s-\s/.test(t))
+  if (/\s-\s/.test(proseForPunctuation))
     v.push("Contains a spaced hyphen used as a separator — FORBIDDEN in outreach. Use a colon, comma, period, or reword.");
   {
     // suspended ('Fumoir- und ...') or compound ('Zigarren-Lounge', 'cremig-milde') hyphens; allow a
     // tiny set of genuinely-hyphenated terms. Fix = close the compound (Zigarrenlounge) or reword.
-    const scrubbed = t.replace(/\b(E-Mail|E-Mails|Make-up|Know-how|Boutique-Fabrik|Center-|Café-)\b/gi, " ");
+    const scrubbed = proseForPunctuation.replace(/\b(E-Mail|E-Mails|Make-up|Know-how|Boutique-Fabrik|Center-|Café-)\b/gi, " ");
     const hy = scrubbed.match(/[A-Za-zÀ-ÿ]+-(?:\s|[A-Za-zÀ-ÿ])/g);
     if (hy) v.push(`Contains connective/suspended hyphen(s) (e.g. ${[...new Set(hy)].slice(0, 3).map((s) => s.trim() + "…").join(", ")}) — FORBIDDEN: close the compound (e.g. 'Zigarrenlounge') or reword. Hyphenated compounds read as AI-written (owner rule).`);
   }
