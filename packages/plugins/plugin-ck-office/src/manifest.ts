@@ -58,6 +58,8 @@ export const PAGE_MEMORY_ROUTE = "ck-memory";
 export const DATA_APPROVALS = "ck-approvals";
 export const ACTION_APPROVAL_SEND = "ck-approval-send";
 export const ACTION_APPROVAL_CANCEL = "ck-approval-cancel";
+export const ACTION_APPROVAL_ATTACHMENT_SET = "ck-approval-attachment-set";
+export const ACTION_APPROVAL_ATTACHMENT_REMOVE = "ck-approval-attachment-remove";
 export const PAGE_APPROVALS = "ck-approvals-page";
 export const PAGE_APPROVALS_EXPORT = "CkApprovalsPage";
 export const PAGE_APPROVALS_ROUTE = "ck-approvals";
@@ -65,7 +67,7 @@ export const PAGE_APPROVALS_ROUTE = "ck-approvals";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
-  version: "0.43.7",
+  version: "0.43.8",
   displayName: "CK Evaluation Office",
   description:
     "Runs CK's operating cadence and governance. Daily Huddle (ADR-018), the Weekly Tactical / Level-10 meeting (SPC-filtered pre-read + IDS with a mandated Red-Team + golden-case write-back), governance regression/meta-eval, the Founder Brief, plus a CK Evaluation UI page.",

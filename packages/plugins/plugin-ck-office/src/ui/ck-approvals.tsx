@@ -7,7 +7,20 @@ import {
   Spinner,
   type PluginPageProps,
 } from "@paperclipai/plugin-sdk/ui";
-import { DATA_APPROVALS, ACTION_APPROVAL_SEND, ACTION_APPROVAL_CANCEL } from "../manifest.js";
+import {
+  DATA_APPROVALS,
+  ACTION_APPROVAL_SEND,
+  ACTION_APPROVAL_CANCEL,
+  ACTION_APPROVAL_ATTACHMENT_SET,
+  ACTION_APPROVAL_ATTACHMENT_REMOVE,
+} from "../manifest.js";
+
+interface PendingAttachment {
+  id: string;
+  name: string;
+  contentType: string;
+  size: number;
+}
 
 interface Pending {
   id: string;
@@ -20,6 +33,7 @@ interface Pending {
   draftBody: string;
   edited: boolean;
   createdAt: string;
+  attachment: PendingAttachment | null;
 }
 interface ApprovalsData {
   pending: Pending[];
@@ -41,6 +55,8 @@ export function CkApprovalsPage(_props: PluginPageProps) {
   const { data, loading, error, refresh } = usePluginData<ApprovalsData>(DATA_APPROVALS);
   const send = usePluginAction(ACTION_APPROVAL_SEND);
   const cancel = usePluginAction(ACTION_APPROVAL_CANCEL);
+  const setAttachment = usePluginAction(ACTION_APPROVAL_ATTACHMENT_SET);
+  const removeAttachment = usePluginAction(ACTION_APPROVAL_ATTACHMENT_REMOVE);
   const [edits, setEdits] = useState<Record<string, { subject: string; body: string }>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -80,6 +96,43 @@ export function CkApprovalsPage(_props: PluginPageProps) {
     try { await cancel({ id: p.id }); refresh(); } finally { setBusy(null); }
   }
 
+  async function attachImage(p: Pending, file: File | undefined) {
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setMsg("Attachment failed: choose a JPEG, PNG, or WebP image.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setMsg("Attachment failed: the image must be 5 MB or smaller.");
+      return;
+    }
+    setBusy(p.id); setMsg(null);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Could not read the image."));
+        reader.onerror = () => reject(reader.error || new Error("Could not read the image."));
+        reader.readAsDataURL(file);
+      });
+      await setAttachment({ id: p.id, name: file.name, contentType: file.type, dataUrl });
+      setMsg(`${file.name} attached. It will be sent only when you approve the email.`);
+      refresh();
+    } catch (e) {
+      setMsg(`Attachment failed: ${(e as Error).message}`);
+    } finally { setBusy(null); }
+  }
+
+  async function detachImage(p: Pending) {
+    setBusy(p.id); setMsg(null);
+    try {
+      await removeAttachment({ id: p.id });
+      setMsg("Attachment removed. The email remains pending and unsent.");
+      refresh();
+    } catch (e) {
+      setMsg(`Could not remove attachment: ${(e as Error).message}`);
+    } finally { setBusy(null); }
+  }
+
   if (loading && !data) return <div style={page}><Spinner /></div>;
   if (error) return <div style={page}><StatusBadge label={`Error: ${error.message}`} status="error" /></div>;
 
@@ -114,6 +167,29 @@ export function CkApprovalsPage(_props: PluginPageProps) {
             <div>
               <div style={label}>Nachricht</div>
               <textarea style={textarea} value={v.body} onChange={(e) => setVal(p.id, { body: e.target.value }, p)} />
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={label}>Attachment (optional)</div>
+              {p.attachment ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px", border: "1px solid #cbd5e1", borderRadius: 7, fontSize: 13 }}>
+                  <span aria-hidden="true">📎</span>
+                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {p.attachment.name} ({Math.max(1, Math.round(p.attachment.size / 1024))} KB)
+                  </span>
+                  <button style={{ ...btn("#e2e8f0", working), color: "#334155", padding: "5px 9px" }} disabled={working} onClick={() => detachImage(p)}>Remove</button>
+                </div>
+              ) : null}
+              <label style={{ ...btn("#475569", working), display: "inline-block", width: "fit-content" }}>
+                {p.attachment ? "Replace image" : "Attach image"}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={working}
+                  style={{ display: "none" }}
+                  onChange={(e) => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; void attachImage(p, file); }}
+                />
+              </label>
+              <span style={{ fontSize: 11, opacity: 0.65 }}>JPEG, PNG, or WebP · maximum 5 MB · one image</span>
             </div>
             <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
               <button style={btn("#16a34a", working)} disabled={working} onClick={() => approveSend(p)}>{working ? "Sending…" : "Approve & Send"}</button>

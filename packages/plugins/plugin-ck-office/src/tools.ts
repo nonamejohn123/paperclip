@@ -150,6 +150,7 @@ function htmlBody(plain: string): string {
 }
 
 export interface LinkedPendingSend {
+  id?: unknown;
   account_id?: unknown;
   to_email?: unknown;
   subject?: unknown;
@@ -1115,7 +1116,7 @@ async function advanceOppM(espo: EspoLike, accountId: string, canonStage: string
 // The actual send (used by the panel action). Verifies the recipient again at send time, applies the
 // send-guard (test-lock by default; live only when CK_ESPO_SEND_LIVE=1), creates + sends the Espo
 // Email as alan@treshermanos.ch, advances the pipeline.
-async function sendVenueEmailM(espo: EspoLike, o: { to: string; subject: string; body: string; account_id: string; in_reply_to?: string }): Promise<{ ok: true; email_id: unknown; delivered_to: string; test_lock: boolean; live_send?: boolean; requested_to?: string } | { ok: false; error: string }> {
+async function sendVenueEmailM(espo: EspoLike, o: { to: string; subject: string; body: string; account_id: string; in_reply_to?: string; attachment_ids?: string[] }): Promise<{ ok: true; email_id: unknown; delivered_to: string; test_lock: boolean; live_send?: boolean; requested_to?: string } | { ok: false; error: string }> {
   const route = resolveEspoSendRoute({ to: o.to, subject: o.subject, body: o.body });
   if (!route.ok) return route;
   const v = await verifyVenueRecipient(espo, o.account_id, o.to);
@@ -1134,6 +1135,7 @@ async function sendVenueEmailM(espo: EspoLike, o: { to: string; subject: string;
       parentId: o.account_id,
       assignedUserId: "6a3b607a33b6f5c55",
       ...(o.in_reply_to ? { repliedId: o.in_reply_to } : {}),
+      ...(o.attachment_ids?.length ? { attachmentsIds: o.attachment_ids } : {}),
     });
     if (route.liveSend) await advanceOppM(espo, o.account_id, "contacted", `${v.name} — Tres Hermanos`);
     return {
@@ -1172,6 +1174,19 @@ async function ensurePendingSendTable(sql: any): Promise<void> {
     resolved_at timestamptz)`;
   await sql`alter table ck_eval.pending_send add column if not exists updated_at timestamptz not null default now()`;
   await sql`alter table ck_eval.pending_send add column if not exists in_reply_to text`;
+  await sql`create table if not exists ck_eval.pending_send_attachment (
+    id uuid primary key default gen_random_uuid(),
+    pending_send_id uuid not null references ck_eval.pending_send(id),
+    file_name text not null,
+    content_type text not null,
+    size_bytes integer not null,
+    content_base64 text,
+    status text not null default 'active',
+    espo_attachment_id text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now())`;
+  await sql`create unique index if not exists pending_send_one_active_attachment_idx
+    on ck_eval.pending_send_attachment (pending_send_id) where status = 'active'`;
   await sql`create unique index if not exists pending_send_one_live_per_issue_idx
     on ck_eval.pending_send (company_id, issue_id)
     where status = 'pending' and issue_id is not null`;
@@ -1222,8 +1237,67 @@ async function ensurePendingSendTable(sql: any): Promise<void> {
       and p.status = 'pending'
       and i.status in ('rejected', 'expired')
   `;
+  await sql`
+    update ck_eval.pending_send_attachment a
+    set status = case when p.status = 'sent' then 'sent' else 'cancelled' end,
+        content_base64 = null,
+        updated_at = now()
+    from ck_eval.pending_send p
+    where a.pending_send_id = p.id
+      and a.status = 'active'
+      and p.status in ('sent', 'cancelled')
+  `;
 }
-export { verifyVenueRecipient, sendVenueEmailM, ensurePendingSendTable };
+
+async function preparePendingSendAttachmentIds(sql: any, espo: EspoLike, pendingSendId: string): Promise<string[]> {
+  const rows = (await sql`
+    select id, file_name, content_type, size_bytes, content_base64, espo_attachment_id
+    from ck_eval.pending_send_attachment
+    where pending_send_id = ${pendingSendId} and status = 'active'
+    order by created_at asc
+  `) as Array<Record<string, unknown>>;
+  const ids: string[] = [];
+  for (const row of rows) {
+    let attachmentId = String(row.espo_attachment_id || "");
+    if (!attachmentId) {
+      const contentBase64 = String(row.content_base64 || "");
+      if (!contentBase64) throw new Error(`Attachment '${String(row.file_name || "image")}' has no file data.`);
+      const created = await espo.create("Attachment", {
+        name: String(row.file_name),
+        type: String(row.content_type),
+        size: Number(row.size_bytes),
+        role: "Attachment",
+        parentType: "Email",
+        field: "attachments",
+        file: `data:${String(row.content_type)};base64,${contentBase64}`,
+      });
+      attachmentId = String((created as { id?: unknown }).id || "");
+      if (!attachmentId) throw new Error(`Espo did not return an ID for attachment '${String(row.file_name)}'.`);
+      await sql`
+        update ck_eval.pending_send_attachment
+        set espo_attachment_id = ${attachmentId}, updated_at = now()
+        where id = ${String(row.id)} and status = 'active'
+      `;
+    }
+    ids.push(attachmentId);
+  }
+  return ids;
+}
+
+async function finalizePendingSendAttachments(sql: any, pendingSendId: string): Promise<void> {
+  await sql`
+    update ck_eval.pending_send_attachment
+    set status = 'sent', content_base64 = null, updated_at = now()
+    where pending_send_id = ${pendingSendId} and status = 'active'
+  `;
+}
+export {
+  verifyVenueRecipient,
+  sendVenueEmailM,
+  ensurePendingSendTable,
+  preparePendingSendAttachmentIds,
+  finalizePendingSendAttachments,
+};
 
 export function selectCurrentIssueId(input: {
   snapshotIssueId?: unknown;
@@ -1908,7 +1982,7 @@ export function registerCkTools(
         set status = 'sending', updated_at = now()
         where interaction_id = ${approvalId}
           and status = 'pending'
-        returning account_id, to_email, subject, body, in_reply_to
+        returning id, account_id, to_email, subject, body, in_reply_to
       `) as Array<LinkedPendingSend>;
       const linkedPending = linkedRows[0] ?? null;
       if (!linkedPending) {
@@ -2060,6 +2134,9 @@ export function registerCkTools(
       }
 
       try {
+        const attachmentIds = linkedPending?.id
+          ? await preparePendingSendAttachmentIds(sql, espo, String(linkedPending.id))
+          : [];
         const attrs: Record<string, unknown> = {
           from: "alan@treshermanos.ch",
           to: route.deliverTo,
@@ -2068,6 +2145,7 @@ export function registerCkTools(
           isHtml: true,
           status: "Sending",
           assignedUserId: "6a3b607a33b6f5c55",
+          ...(attachmentIds.length ? { attachmentsIds: attachmentIds } : {}),
         };
         if (accountId) {
           attrs.parentType = "Account";
@@ -2097,6 +2175,9 @@ export function registerCkTools(
           where interaction_id = ${approvalId}
             and status in ('pending', 'sending')
         `;
+        if (linkedPending?.id) {
+          await finalizePendingSendAttachments(sql, String(linkedPending.id)).catch(() => undefined);
+        }
         if (route.liveSend && accountId) {
           try {
             await advanceOpportunity(accountId, "contacted");

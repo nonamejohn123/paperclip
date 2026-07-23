@@ -1,6 +1,6 @@
 # CK Paperclip Live Continuity
 
-Last verified: 2026-07-22 (read-only live baseline, repository-state, and pending-review audit), Europe/Berlin
+Last verified: 2026-07-23 (Outreach attachment flow and Carla draft preservation), Europe/Berlin
 
 This is the canonical security-safe handoff for the live CK Paperclip fork. Read
 it before operating the live instance. Update it after materially changing live
@@ -61,6 +61,15 @@ as ordinary approval latency and do not trigger another bulk rewrite. The next
 writing change must address discourse-level coherence, human intent, restraint,
 and transitions across the whole message, then prove the result on drafts
 without sending or resolving the existing decisions.
+
+Outreach outbox now supports one durable JPEG, PNG, or WebP image (maximum
+5 MB) per pending email. Selecting, replacing, or removing an image never
+sends mail. The image is copied into Espo only after the same single-use human
+approval that releases the email, and both the outbox action and native task
+card completion include it. Cancelled/replaced/sent staging rows have their
+file bytes cleared. Carla Monteiro's 2026-07-23 owner-edited El Caimán reply is
+stored as the authoritative pending body and remains unsent; do not replace it
+with the older generated draft.
 
 The plugin worker has been healthy since the invocation-scope concurrency fix.
 DeepSeek Pro and Flash have both produced real, correctly priced cost events.

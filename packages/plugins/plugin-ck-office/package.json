@@ -1,6 +1,6 @@
 {
   "name": "@paperclipai/plugin-ck-office",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "type": "module",
   "private": true,
   "description": "CK Evaluation Office — runs CK's operating cadence (Daily Huddle, Weekly Tactical/Level-10 with SPC + IDS + Red-Team + golden-case write-back), governance regression/meta-eval, the Founder Brief, and a CK Evaluation UI page as a Paperclip plugin (extend-not-fork, ADR-015).",
